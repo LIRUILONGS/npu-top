@@ -4,10 +4,10 @@
 
 [![ci](https://github.com/LIRUILONGS/npu-top/actions/workflows/ci.yml/badge.svg)](https://github.com/LIRUILONGS/npu-top/actions/workflows/ci.yml)
 
-Tiny, zero-dependency terminal dashboard for **vLLM** and **Ascend NPU**.
+Tiny, zero-dependency terminal dashboard for **vLLM / Orinfer** and **Ascend NPU**.
 
 `npu-top` is one Python file and has no third-party runtime packages. It reads two
-read-only sources: a vLLM Prometheus endpoint and `npu-smi info`. The result is a
+read-only sources: a vLLM or Orinfer Prometheus endpoint and `npu-smi info`. The result is a
 single terminal view that shows both serving quality and NPU health.
 
 ![npu-top terminal overview](https://raw.githubusercontent.com/LIRUILONGS/npu-top/main/docs/screenshots/overview.png)
@@ -23,12 +23,14 @@ are usually built around NVIDIA (NVML/DCGM). Ascend servers expose a different
 interface, so those views are empty or unsupported. This project keeps the useful
 parts of those tools and makes Ascend a first-class citizen:
 
-- vLLM throughput, KV cache, queue time, TTFT, TPOT, E2E latency, preemptions and
+- Automatic engine detection for vLLM and Orinfer.
+- Serving throughput, KV cache (vLLM), queue time, TTFT, E2E latency, preemptions and
   speculative-decoding acceptance in one place.
+- Orinfer prefix-cache hit rate; metrics Orinfer does not export are shown as unavailable.
 - `npu-smi` AICore, HBM, temperature and power for every card, plus an aggregate row.
 - TUI, one-shot text, and JSON output in the same command.
 - Zero runtime dependencies; no telemetry and no files written.
-- The built wheel is about 17 KB; the source is a single `npu_top.py`.
+- The built wheel is about 22 KB; the source is a single `npu_top.py`.
 
 Related projects that inspired the metric layout:
 
@@ -44,15 +46,18 @@ serving-metric discipline and adds the Ascend hardware view.
 ## Features
 
 - Live terminal UI with `q` to quit.
-- Multiple vLLM endpoints in one screen.
-- Per-interval rates (not just cumulative counters): input/output tokens per second,
-  requests per second, preemptions in the last interval.
+- Automatically folds the NPU detail when the terminal is short, keeping concurrency,
+  queueing and input/output throughput on screen.
+- Multiple vLLM / Orinfer endpoints in one screen.
+- Auto-discovers local vLLM / Orinfer services, including authenticated `/metrics` endpoints.
+- Rolling-window rates (not just cumulative counters): input/output tokens per second,
+  requests per second; preemptions are counted per interval.
 - Optional input/generation throughput bar charts with peak, average, and independent scales.
-- Histogram-based TTFT, TPOT, E2E, queue, prefill, decode and ITL averages.
+- Histogram-based TTFT, E2E, queue, prefill and decode; TPOT and ITL when the engine exports them.
 - Optional sparklines and an optional 8-NPU grouped bar chart.
 - `--once` for logs, `--json` for scripts and dashboards.
 - English/Chinese UI, automatic color detection, `NO_COLOR` support; `--color` forces color for screenshots.
-- API keys from environment variables; keys are never printed.
+- API keys from environment variables or dotenv files; keys are never printed.
 
 ## Install
 
@@ -79,14 +84,29 @@ python3 npu_top.py --help
 ## Quick start
 
 ```bash
-# Default: http://127.0.0.1:8000/metrics + npu-smi info
+# Default: http://127.0.0.1:8000/metrics + npu-smi info (vLLM or Orinfer)
 npu-top
 
-# A DeepSeek endpoint on port 8900, with the vLLM max-num-seqs value
+# Auto-discover local vLLM / Orinfer services (with auth if configured)
+npu-top --auto
+
+# List discovered services and exit
+npu-top --discover
+
+# Orinfer on port 8000, with a 32-request concurrency limit
+npu-top -e ds41=http://127.0.0.1:8000 --max-seqs 32 --spark --throughput-chart
+
+# A vLLM DeepSeek endpoint on port 8900, with max-num-seqs
 npu-top -e deepseek=http://127.0.0.1:8900 --max-seqs 32 --spark --throughput-chart
 
-# One frame for logs (takes a second sample so rates are meaningful)
+# One frame for logs (3 seconds for vLLM; 20 seconds automatically for Orinfer)
 npu-top --once
+
+# Long prefill or low traffic: use a longer sampling window
+npu-top --once --warmup 15
+
+# Orinfer counters jump at request completion; a 30-second rolling window is smoother
+npu-top --once --warmup 15 --rate-window 30
 
 # Instant snapshot without the second sample
 npu-top --once --no-warmup
@@ -100,6 +120,17 @@ npu-top --chart --spark
 # Skip NPU collection on a non-Ascend machine
 npu-top --no-npu --once
 ```
+
+### Auto discovery
+
+`npu-top --auto` scans local vLLM / Orinfer serve processes from `/proc`, probes their
+`/metrics` endpoints and builds the endpoint list automatically. Set
+`"auto_discover": true` in the config to enable it on every start. Explicit
+`-e/--endpoint` arguments always take precedence.
+
+If `/metrics` requires authentication, provide a token with `--api-key`,
+`NPU_TOP_API_KEY`, or `api_key_env` / `api_key_file` in the config. Without a token,
+an authenticated endpoint returns 401 and `--discover` will be empty.
 
 ### Common combinations
 
@@ -142,9 +173,9 @@ Example output (text values are illustrative; the screenshots above are real
 samples):
 
 ```text
-npu-top 0.1.0  vLLM + Ascend NPU  2026-11-19 10:44:25
+npu-top 0.3.3  vLLM / Orinfer + Ascend NPU  2026-12-16 11:30:00
 ────────────────────────────────────────────────────────
-deepseek  DeepSeek-V4-Flash  http://127.0.0.1:8900/metrics
+deepseek  DeepSeek-V4-Flash  vllm  http://127.0.0.1:8900/metrics
   Concurrency  ████░░░░░░░░░░░░ 7/32   waiting 0   KV cache █░░░░░░░░░░░   7.2%
   Throughput  prompt      0.0 tok/s   generation    191.7 tok/s   requests  0.00/s
   Latency  TTFT   2.04s  TPOT    39ms  E2E  68.44s  queue     0ms
@@ -154,6 +185,34 @@ NPU 算力 / 显存 / 温度 / 功耗
   NPU0  910B2  OK     AICore ███░░░░░░░  32%  HBM ███████████░ 93.6% ( 59.9/ 64.0G)   42C 180.0W
   total  avg AICore  32%   HBM  93.6% (479.3/512.0G)   max temp 42C   total power 1440W
 ```
+
+## vLLM and Orinfer
+
+`npu-top` detects the engine from the Prometheus metric prefix:
+
+- `vllm:*` is parsed as vLLM.
+- `orinfer_*` is parsed as Orinfer.
+
+An Orinfer sample:
+
+```text
+ds41  deepseek-v4.1  orinfer  http://127.0.0.1:8000/metrics
+  Concurrency  ██████░░░░░░░░░░ 11/32   waiting 0   KV cache n/a
+  Throughput  prompt      0.0 tok/s   generation      0.0 tok/s   requests  0.00/s
+  Latency  TTFT  11.55s  TPOT      n/a  E2E  41.10s  queue   3.64s
+  Spec decode accept     n/a   preempt n/a   success 222   total in 3.26M / out 126.2K
+  Prefix cache  58.1%
+```
+
+Orinfer does not currently export KV-cache usage, preemption count, MTP draft/accept,
+TPOT or ITL. Those fields are shown as `n/a` and serialized as `null`; they are never
+fabricated as zero. Request rate is derived from the rolling-window delta of
+`orinfer_request_latency_seconds_count`, and prefix-cache hit rate from
+`orinfer_cached_prompt_tokens_total / orinfer_prompt_tokens_total`. Orinfer has no
+separate success counter, so the UI's "success" value is the completed-request count
+from the latency histogram. Orinfer token counters advance when requests complete, so
+short windows can show zero during long requests; use `--rate-window 15` or `30` for
+rolling throughput.
 
 ## API keys
 
@@ -165,8 +224,19 @@ npu-top -e deepseek=http://127.0.0.1:8900
 ```
 
 In the config file, each endpoint can name its own environment variable with
-`api_key_env`; this avoids putting secrets in JSON. `--api-key` exists for quick
-tests, but it can be visible in the process list, so prefer the environment variable.
+`api_key_env`; this avoids putting secrets in JSON. A token can also be read from a
+0600 file using `api_key_file`; when both are set, `api_key_env` selects the key from
+a dotenv-style file:
+
+```json
+{
+  "api_key_file": "/etc/vllm-metrics.env",
+  "api_key_env": "VLLM_API_KEY"
+}
+```
+
+`--api-key` exists for quick tests, but it can be visible in the process list, so prefer
+`api_key_env` / `api_key_file`.
 
 ## Configuration
 
@@ -179,10 +249,14 @@ different file. Command-line options override config values.
   "interval": 1.0,
   "timeout": 3.0,
   "max_seqs": 32,
+  "auto_discover": true,
+  "api_key_file": "/etc/vllm-metrics.env",
+  "api_key_env": "VLLM_API_KEY",
   "endpoints": [
     {
       "name": "deepseek",
       "url": "http://127.0.0.1:8900",
+      "api_key_file": "/etc/vllm-metrics.env",
       "api_key_env": "VLLM_API_KEY",
       "max_seqs": 32
     },
@@ -198,9 +272,11 @@ Notes:
 
 - `url` may be a base URL (`http://host:8000`) or a full metrics URL.
 - `--endpoint` replaces the `endpoints` list from the config; it does not append.
+- `auto_discover` prefers local auto-discovered services; falls back to `endpoints` when none are found.
 - `max_seqs` is only used for the concurrency bar. It does not change vLLM.
 - `npu` can be set to `false` to disable hardware collection.
 - `npu_smi` can point to a non-standard `npu-smi` binary.
+- `api_key_env` / `api_key_file` may be top-level (global) or per endpoint (endpoint wins).
 
 An example is in [`examples/npu-top.json`](https://github.com/LIRUILONGS/npu-top/blob/main/examples/npu-top.json).
 
@@ -215,7 +291,7 @@ The schema is intentionally flat and stable enough for simple scripts:
 ```json
 {
   "tool": "npu-top",
-  "version": "0.1.0",
+  "version": "0.3.3",
   "timestamp": "2026-11-19T10:44:25+08:00",
   "services": [
     {
@@ -223,6 +299,7 @@ The schema is intentionally flat and stable enough for simple scripts:
       "url": "http://127.0.0.1:8900/metrics",
       "online": true,
       "model": "deepseek-v4-flash",
+      "engine": "vllm",
       "running": 7,
       "waiting": 0,
       "kv_cache_usage": 0.072,
@@ -230,7 +307,9 @@ The schema is intentionally flat and stable enough for simple scripts:
       "ttft_seconds": 2.04,
       "tpot_seconds": 0.039,
       "spec_decode_accept_percent": 95.7,
-      "preemptions": 0
+      "preemptions": 0,
+      "prefix_cache_hit_percent": null,
+      "unavailable_metrics": []
     }
   ],
   "npus": [
@@ -251,8 +330,14 @@ The schema is intentionally flat and stable enough for simple scripts:
 ```
 
 `kv_cache_usage` is a ratio from 0 to 1. Throughput fields are per second; on a
-single `--json` run the default warm-up takes two samples. Use `--no-warmup` if you
-only need gauges and totals.
+single `--json` run the default warm-up waits 3 seconds for vLLM and 20 seconds
+for Orinfer before the second sample. Use `--warmup 20` for long-prefill workloads.
+Rates use a rolling `--rate-window` (10 seconds by default); Orinfer counters jump
+at request completion, so 30 or 60 seconds is a smoother choice. Use `--no-warmup`
+if you only need gauges and totals. Metrics not
+exported by the engine are `null` and are
+listed in `unavailable_metrics`; this includes Orinfer's KV cache, preemptions,
+speculative-decoding acceptance, TPOT and ITL.
 
 ## NPU support
 
@@ -272,7 +357,7 @@ This project is deliberately small. It does **not** include:
 - NVIDIA NVML/DCGM collection (use an NVIDIA-native dashboard there).
 - Multi-node aggregation or Kubernetes service discovery.
 - A built-in Prometheus server, alerting, or long-term storage.
-- Write operations against vLLM or NPU devices.
+- Write operations against vLLM / Orinfer or NPU devices.
 
 Those are good separate projects. The goal here is one small, dependable view that
 works on an Ascend box.
@@ -284,8 +369,9 @@ python3 -m py_compile npu_top.py
 python3 -m unittest discover -s tests -v
 ```
 
-The test suite covers Prometheus parsing, interval rates, `npu-smi` parsing, config
-merging, HTTP fetching and JSON serialization. It uses only the standard library.
+The test suite covers vLLM and Orinfer Prometheus parsing, rolling-window rates, `null`
+semantics for unavailable metrics, `npu-smi` parsing, config merging, HTTP fetching
+and JSON serialization. It uses only the standard library.
 
 See [RELEASING.md](https://github.com/LIRUILONGS/npu-top/blob/main/RELEASING.md) for the PyPI release process.
 
